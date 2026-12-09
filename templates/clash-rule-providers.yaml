@@ -1,0 +1,156 @@
+# ==============================================================================
+# 远程 rule-providers 轻量级接入模板（FlClash / Mihomo）
+# 优势：自动定时同步本仓库规则更新，无需每次手动复制数百条 rules
+# ==============================================================================
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+ipv6: false
+log-level: info
+unified-delay: true
+tcp-concurrent: false
+
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  ipv6: false
+  respect-rules: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://doh.pub/dns-query
+  nameserver:
+    - https://1.1.1.1/dns-query#机房
+    - https://dns.google/dns-query#机房
+  nameserver-policy:
+    'geosite:cn,private':
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
+
+proxies:
+  - name: Residential-Relay-1
+    type: vless
+    server: 198.51.100.10
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.microsoft.com
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # 请替换为你的 Reality 公钥
+      short-id: 0123456789abcdef
+    client-fingerprint: chrome
+
+  - name: Datacenter-TCP-1
+    type: vless
+    server: 203.0.113.10
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000003
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.microsoft.com
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # 请替换为你的 Reality 公钥
+      short-id: 0123456789abcdef
+    client-fingerprint: chrome
+
+proxy-groups:
+  - name: 住宅自动
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    timeout: 5000
+    proxies:
+      - Residential-Relay-1
+
+  - name: 节点选择
+    type: select
+    proxies:
+      - 住宅自动
+      - Residential-Relay-1
+
+  - name: Apple
+    type: select
+    proxies:
+      - 住宅自动
+      - Residential-Relay-1
+
+  - name: 机房
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    timeout: 5000
+    proxies:
+      - Datacenter-TCP-1
+
+  - name: 广告拦截
+    type: select
+    proxies:
+      - REJECT
+      - 机房
+      - 节点选择
+      - DIRECT
+
+rule-providers:
+  webrtc-block:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/webrtc-block.yaml"
+    path: ./ruleset/webrtc-block.yaml
+    interval: 86400
+  ad-tracking:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/ad-tracking.yaml"
+    path: ./ruleset/ad-tracking.yaml
+    interval: 86400
+  apple-services:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/apple-services.yaml"
+    path: ./ruleset/apple-services.yaml
+    interval: 86400
+  ip-check:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/ip-check.yaml"
+    path: ./ruleset/ip-check.yaml
+    interval: 86400
+  residential-high-trust:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/residential-high-trust.yaml"
+    path: ./ruleset/residential-high-trust.yaml
+    interval: 86400
+  datacenter-offload:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/datacenter-offload.yaml"
+    path: ./ruleset/datacenter-offload.yaml
+    interval: 86400
+  direct-cn:
+    type: http
+    behavior: classical
+    url: "https://raw.githubusercontent.com/jiuhuweisi-maker/residential-dual-exit-rules/main/rules/direct-cn.yaml"
+    path: ./ruleset/direct-cn.yaml
+    interval: 86400
+
+rules:
+  - RULE-SET,webrtc-block,REJECT
+  - RULE-SET,ad-tracking,广告拦截
+  - RULE-SET,ip-check,节点选择
+  - RULE-SET,datacenter-offload,机房
+  - RULE-SET,direct-cn,DIRECT
+  - RULE-SET,apple-services,Apple
+  - RULE-SET,residential-high-trust,节点选择
+  - GEOIP,CN,DIRECT
+  - MATCH,机房

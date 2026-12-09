@@ -1,0 +1,11 @@
+# 高频广告与追踪域名（建议挂在独立「广告拦截」select 策略组下，按需在 REJECT 与机房间一键切换）
+payload:
+  - DOMAIN-SUFFIX,doubleclick.net
+  - DOMAIN-SUFFIX,googlesyndication.com
+  - DOMAIN-SUFFIX,googleadservices.com
+  - DOMAIN-SUFFIX,adservice.google.com
+  - DOMAIN-SUFFIX,hilltopads.com
+  - DOMAIN-SUFFIX,6sc.co
+  - DOMAIN-SUFFIX,pendo.io
+  - DOMAIN-SUFFIX,mc.yandex.com
+  - DOMAIN-SUFFIX,intellimize.co

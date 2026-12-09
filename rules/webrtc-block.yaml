@@ -1,0 +1,5 @@
+# WebRTC / STUN 防真实 IP 泄漏拦截（建议指向 REJECT）
+payload:
+  - DST-PORT,3478
+  - DST-PORT,19302
+  - DOMAIN-KEYWORD,stun

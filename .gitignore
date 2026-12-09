@@ -1,0 +1,6 @@
+# 本地缓存与测试产物
+ruleset/
+cache.db
+*.bak
+.DS_Store
+Thumbs.db

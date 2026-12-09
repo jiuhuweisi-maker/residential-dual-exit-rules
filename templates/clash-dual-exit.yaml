@@ -1,0 +1,669 @@
+# ==============================================================================
+# 双出口精准家宽分流模板（FlClash / Mihomo / Clash Meta）
+# 架构思路：
+#   1. 住宅家宽（通常有 75~80 并发连接上限）仅承接高风控/高质量白名单与 IP 检测站
+#   2. 海外 DoH DNS、GitHub 大流量、金融及 MATCH 兜底全部卸荷到高并发机房出口
+#   3. 广告与追踪归入独立「广告拦截」策略组（默认 REJECT，误拦时可一键切「机房」放行）
+#   4. 住宅/机房故障转移均采用 TCP 优先、HY2 垫底，规避运营商跨境 UDP QoS 黑洞
+# ==============================================================================
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+ipv6: false
+log-level: info
+unified-delay: true
+tcp-concurrent: false
+
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  ipv6: false
+  respect-rules: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - '*.lan'
+    - '*.local'
+    - '*.ts.net'
+    - 'localhost.ptlogin2.qq.com'
+    - '+.msftconnecttest.com'
+    - '+.msftncsi.com'
+    - 'time.*.com'
+    - 'ntp.*.com'
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://doh.pub/dns-query
+  nameserver:
+    # 海外 DoH 走高并发「机房」出口，避免 DNS 查询抢占家宽并发连接槽
+    - https://1.1.1.1/dns-query#机房
+    - https://dns.google/dns-query#机房
+  nameserver-policy:
+    'geosite:cn,private':
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
+
+sniffer:
+  enable: true
+  parse-pure-ip: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - 'Mijia Cloud'
+    - '+.push.apple.com'
+
+# ------------------------------------------------------------------------------
+# 以下为脱敏占位节点，请替换为你自己的住宅出口与机房出口节点参数
+# ------------------------------------------------------------------------------
+proxies:
+  - name: Residential-Relay-1
+    type: vless
+    server: 198.51.100.10
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.microsoft.com
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # 请替换为你的 Reality 公钥
+      short-id: 0123456789abcdef
+    client-fingerprint: chrome
+
+  - name: Residential-Relay-2
+    type: vless
+    server: 198.51.100.11
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000002
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.microsoft.com
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # 请替换为你的 Reality 公钥
+      short-id: 0123456789abcdef
+    client-fingerprint: chrome
+
+  - name: Residential-Relay-HY2
+    type: hysteria2
+    server: 198.51.100.10
+    port: 8443
+    password: YOUR_HY2_PASSWORD_HERE
+    obfs: salamander
+    obfs-password: YOUR_OBFS_PASSWORD_HERE
+    sni: cdn.example.com
+    skip-cert-verify: false
+
+  - name: Datacenter-TCP-1
+    type: vless
+    server: 203.0.113.10
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000003
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: www.microsoft.com
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # 请替换为你的 Reality 公钥
+      short-id: 0123456789abcdef
+    client-fingerprint: chrome
+
+  - name: Datacenter-HY2
+    type: hysteria2
+    server: 203.0.113.10
+    port: 8443
+    password: YOUR_HY2_PASSWORD_HERE
+    obfs: salamander
+    obfs-password: YOUR_OBFS_PASSWORD_HERE
+    sni: dc.example.com
+    skip-cert-verify: false
+
+proxy-groups:
+  - name: 住宅自动
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    timeout: 5000
+    proxies:
+      - Residential-Relay-1
+      - Residential-Relay-2
+      - Residential-Relay-HY2
+
+  - name: 节点选择
+    type: select
+    proxies:
+      - 住宅自动
+      - Residential-Relay-1
+      - Residential-Relay-2
+      - Residential-Relay-HY2
+
+  - name: Apple
+    type: select
+    proxies:
+      - 住宅自动
+      - Residential-Relay-1
+      - Residential-Relay-2
+      - Residential-Relay-HY2
+
+  - name: 机房
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    timeout: 5000
+    proxies:
+      - Datacenter-TCP-1
+      - Datacenter-HY2
+
+  - name: 广告拦截
+    type: select
+    proxies:
+      - REJECT
+      - 机房
+      - 节点选择
+      - DIRECT
+
+rules:
+  # 如需直连自建面板/跳板机，可在此处添加：
+  # - DOMAIN,panel.example.com,DIRECT
+  # - IP-CIDR,203.0.113.10/32,DIRECT
+  - DST-PORT,3478,REJECT
+  - DST-PORT,19302,REJECT
+  - DOMAIN-KEYWORD,stun,REJECT
+  - DOMAIN-SUFFIX,doubleclick.net,广告拦截
+  - DOMAIN-SUFFIX,googlesyndication.com,广告拦截
+  - DOMAIN-SUFFIX,googleadservices.com,广告拦截
+  - DOMAIN-SUFFIX,adservice.google.com,广告拦截
+  - DOMAIN-SUFFIX,hilltopads.com,广告拦截
+  - DOMAIN-SUFFIX,6sc.co,广告拦截
+  - DOMAIN-SUFFIX,pendo.io,广告拦截
+  - DOMAIN-SUFFIX,mc.yandex.com,广告拦截
+  - DOMAIN-SUFFIX,intellimize.co,广告拦截
+  - DOMAIN-SUFFIX,ippure.com,节点选择
+  - DOMAIN-SUFFIX,ip.sb,节点选择
+  - DOMAIN-SUFFIX,stripe.com,机房
+  - DOMAIN-SUFFIX,stripe.network,机房
+  - DOMAIN-SUFFIX,stripeassets.com,机房
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,mzstatic.com,DIRECT
+  - DOMAIN,iosapps.itunes.apple.com,DIRECT
+  - DOMAIN,osxapps.itunes.apple.com,DIRECT
+  - DOMAIN-SUFFIX,cdn-apple.com,DIRECT
+  - DOMAIN,appldnld.apple.com,DIRECT
+  - DOMAIN,swcdn.apple.com,DIRECT
+  - DOMAIN,swscan.apple.com,DIRECT
+  - DOMAIN,swcatalog.apple.com,DIRECT
+  - DOMAIN,mesu.apple.com,DIRECT
+  - DOMAIN,adcdownload.apple.com,DIRECT
+  - DOMAIN,cdsassets.apple.com,DIRECT
+  - DOMAIN,download.developer.apple.com,DIRECT
+  - DOMAIN,appldnld.apple.com.edgesuite.net,DIRECT
+  - DOMAIN,apple-relay.apple.com,DIRECT
+  - DOMAIN-SUFFIX,apple-cloudkit.com,DIRECT
+  - DOMAIN-SUFFIX,apple.com,Apple
+  - DOMAIN-SUFFIX,icloud.com,Apple
+  - DOMAIN-SUFFIX,icloud-content.com,Apple
+  - DOMAIN-SUFFIX,itunes.com,Apple
+  - DOMAIN-SUFFIX,me.com,Apple
+  - DOMAIN-SUFFIX,apple.com.cn,DIRECT
+  - DOMAIN-SUFFIX,icloud.com.cn,DIRECT
+  - DOMAIN-SUFFIX,mac.com,DIRECT
+  - DOMAIN-SUFFIX,apple-dns.net,DIRECT
+  - DOMAIN-SUFFIX,apple-dns.com,DIRECT
+  - DOMAIN-SUFFIX,appleicloud.cn,DIRECT
+  - DOMAIN-SUFFIX,icloud-content.com.cn,DIRECT
+  - DOMAIN-SUFFIX,icloud-sandbox.com,DIRECT
+  - DOMAIN-SUFFIX,apple-livephotoskit.com,DIRECT
+  - DOMAIN-SUFFIX,apple-mapkit.com,DIRECT
+  - DOMAIN-SUFFIX,apzones.com,DIRECT
+  - DOMAIN-SUFFIX,aaplimg.com,DIRECT
+  - DOMAIN-SUFFIX,apple.news,DIRECT
+  - DOMAIN-SUFFIX,applemusic.com,DIRECT
+  - DOMAIN-SUFFIX,appletv.com,DIRECT
+  - DOMAIN-SUFFIX,itun.es,DIRECT
+  - DOMAIN-SUFFIX,appsto.re,DIRECT
+  - DOMAIN-SUFFIX,shazam.com,DIRECT
+  - DOMAIN-SUFFIX,facetime.net,DIRECT
+  - DOMAIN,apple-relay.cloudflare.com,DIRECT
+  - DOMAIN,apple-relay.fastly-edge.com,DIRECT
+  - DOMAIN,cp4.cloudflare.com,DIRECT
+  - DOMAIN,certs-lb.apple.com.akadns.net,DIRECT
+  - DOMAIN,crl-lb.apple.com.akadns.net,DIRECT
+  - DOMAIN,valid.origin-apple.com.akadns.net,DIRECT
+  - DOMAIN,www-cdn.icloud.com.akadns.net,DIRECT
+  - IP-CIDR,17.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR6,2403:300::/32,DIRECT,no-resolve
+  - IP-CIDR6,2620:149::/32,DIRECT,no-resolve
+  - IP-CIDR6,2a01:b740::/32,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,okx.com,机房
+  - DOMAIN-SUFFIX,okx.com.hk,机房
+  - DOMAIN-SUFFIX,okex.com,DIRECT
+  - DOMAIN-SUFFIX,okxstatic.com,机房
+  - DOMAIN-SUFFIX,oklink.com,节点选择
+  - DOMAIN-SUFFIX,okcoin.com,节点选择
+  - DOMAIN-SUFFIX,coinall.ltd,节点选择
+  - DOMAIN-SUFFIX,ouyijiasu.com,节点选择
+  - DOMAIN-SUFFIX,okx-dns.com,机房
+  - DOMAIN-SUFFIX,okx-dns1.com,机房
+  - DOMAIN-SUFFIX,okx-dns2.com,机房
+  - DOMAIN-SUFFIX,okx.ac,机房
+  - DOMAIN-SUFFIX,okx.cab,机房
+  - DOMAIN-SUFFIX,okx.com.cdn.cloudflare.net,机房
+  - DOMAIN-SUFFIX,xlayer.tech,节点选择
+  - IP-CIDR,223.100.33.0/24,节点选择
+  - IP-CIDR,121.199.64.29/32,节点选择
+  - DOMAIN-SUFFIX,online-metrix.net,节点选择
+  - DOMAIN,h.online-metrix.net,节点选择
+  - DOMAIN,aa.online-metrix.net,节点选择
+  - PROCESS-NAME,OKX.exe,机房
+  - PROCESS-NAME,OKX_Launcher.exe,机房
+  - DOMAIN-SUFFIX,delivery.mp.microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,windowsupdate.com,DIRECT
+  - DOMAIN-SUFFIX,officecdn.microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,cdn.office.net,DIRECT
+  - DOMAIN-SUFFIX,sharepoint.cn,DIRECT
+  - DOMAIN-SUFFIX,partner.outlook.cn,DIRECT
+  - DOMAIN-SUFFIX,microsoftonline.cn,DIRECT
+  - DOMAIN-SUFFIX,windowsazure.cn,DIRECT
+  - DOMAIN-SUFFIX,chinacloudapi.cn,DIRECT
+  - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+  - DOMAIN-SUFFIX,msftncsi.com,DIRECT
+  - DOMAIN-SUFFIX,onedrive.com,DIRECT
+  - DOMAIN-SUFFIX,onedrive.live.com,DIRECT
+  - DOMAIN-SUFFIX,storage.live.com,DIRECT
+  - DOMAIN-SUFFIX,1drv.com,DIRECT
+  - DOMAIN-SUFFIX,1drv.ms,DIRECT
+  - DOMAIN-SUFFIX,livefilestore.com,DIRECT
+  - DOMAIN-SUFFIX,github.com,机房
+  - DOMAIN-SUFFIX,githubusercontent.com,机房
+  - DOMAIN-SUFFIX,githubassets.com,机房
+  - DOMAIN-SUFFIX,ghcr.io,机房
+  - DOMAIN-SUFFIX,mp.microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,store.microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,storequality.microsoft.com,DIRECT
+  - DOMAIN,apps.microsoft.com,DIRECT
+  - DOMAIN,store-images.microsoft.com,DIRECT
+  - DOMAIN,store-images.s-microsoft.com,DIRECT
+  - DOMAIN,login.live.com,DIRECT
+  - DOMAIN,login.microsoftonline.com,DIRECT
+  - DOMAIN,alibaba.cdn.steampipe.steamcontent.com,DIRECT
+  - DOMAIN,dl.steam.clngaa.com,DIRECT
+  - DOMAIN,dl.steam.ksyna.com,DIRECT
+  - DOMAIN,st.dl.bscstorage.net,DIRECT
+  - DOMAIN,st.dl.eccdnx.com,DIRECT
+  - DOMAIN,st.dl.pinyuncloud.com,DIRECT
+  - DOMAIN,steampipe.steamcontent.tnkjmec.com,DIRECT
+  - DOMAIN,steampowered.com.8686c.com,DIRECT
+  - DOMAIN,steamstatic.com.8686c.com,DIRECT
+  - DOMAIN,xz.pphimalayanrt.com,DIRECT
+  - DOMAIN,wmsjsteam.com,DIRECT
+  - DOMAIN,client-update.queniuqe.com,DIRECT
+  - DOMAIN,lv.queniujq.cn,DIRECT
+  - DOMAIN,gstore.val.manlaxy.com,DIRECT
+  - DOMAIN-SUFFIX,cm.steampowered.com,DIRECT
+  - DOMAIN-SUFFIX,steamchina.com,DIRECT
+  - DOMAIN-SUFFIX,steamcontent.com,DIRECT
+  - DOMAIN-SUFFIX,steamserver.net,DIRECT
+  - DOMAIN,steamcommunity-a.akamaihd.net,节点选择
+  - DOMAIN,steamcommunity-a.akamaihd.net.edgesuite.net,节点选择
+  - DOMAIN,steamusercontent-a.akamaihd.net,节点选择
+  - DOMAIN,steamuserimages-a.akamaihd.net,节点选择
+  - DOMAIN,steamugcquincy.blob.core.windows.net,节点选择
+  - DOMAIN,community.cloudflare.steamstatic.com,节点选择
+  - DOMAIN-SUFFIX,steamcommunity.com,节点选择
+  - DOMAIN-SUFFIX,steamusercontent.com,节点选择
+  - DOMAIN-SUFFIX,copilot.microsoft.com,节点选择
+  - DOMAIN-SUFFIX,copilot.com,节点选择
+  - DOMAIN-SUFFIX,copilot.ai,节点选择
+  - DOMAIN-SUFFIX,cloud.microsoft,节点选择
+  - DOMAIN-SUFFIX,core.microsoft,节点选择
+  - DOMAIN,cn.bing.com,DIRECT
+  - DOMAIN-SUFFIX,bing.com,DIRECT
+  - DOMAIN-SUFFIX,bing.net,DIRECT
+  - DOMAIN-SUFFIX,bingapis.com,DIRECT
+  - DOMAIN,substrate.office.com,DIRECT
+  - DOMAIN,substrate-sdf.office.com,DIRECT
+  - DOMAIN,ecs.office.com,DIRECT
+  - DOMAIN,officehub.nel.measure.office.net,DIRECT
+  - DOMAIN,config.edge.skype.com,DIRECT
+  - DOMAIN,edge.microsoft.com,DIRECT
+  - DOMAIN,login.microsoft.com,DIRECT
+  - DOMAIN,graph.microsoft.com,DIRECT
+  - DOMAIN,turbo.microsoft.com,DIRECT
+  - DOMAIN,clarity.microsoft.com,DIRECT
+  - DOMAIN,browser.events.data.microsoft.com,DIRECT
+  - DOMAIN,browser.pipe.aria.microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,msn.com,DIRECT
+  - DOMAIN-SUFFIX,azurefd.net,DIRECT
+  - DOMAIN-SUFFIX,edgeservices.bing.com,DIRECT
+  - DOMAIN-SUFFIX,openai.com,节点选择
+  - DOMAIN-SUFFIX,chatgpt.com,节点选择
+  - DOMAIN-SUFFIX,oaistatic.com,节点选择
+  - DOMAIN-SUFFIX,oaiusercontent.com,节点选择
+  - DOMAIN-SUFFIX,auth0.com,节点选择
+  - DOMAIN-SUFFIX,challenges.cloudflare.com,节点选择
+  - DOMAIN-SUFFIX,statsigapi.net,节点选择
+  - DOMAIN-SUFFIX,featuregates.org,节点选择
+  - DOMAIN-SUFFIX,identrust.com,节点选择
+  - DOMAIN-SUFFIX,intercom.io,节点选择
+  - DOMAIN-SUFFIX,intercomcdn.com,节点选择
+  - DOMAIN-SUFFIX,sora.com,节点选择
+  - DOMAIN-SUFFIX,openai.azure.com,节点选择
+  - DOMAIN-SUFFIX,githubcopilot.com,节点选择
+  - DOMAIN-SUFFIX,anthropic.com,节点选择
+  - DOMAIN-SUFFIX,claude.ai,节点选择
+  - DOMAIN-SUFFIX,claudeusercontent.com,节点选择
+  - DOMAIN-SUFFIX,perplexity.ai,节点选择
+  - DOMAIN-SUFFIX,pplx.ai,节点选择
+  - DOMAIN-SUFFIX,x.ai,节点选择
+  - DOMAIN-SUFFIX,grok.com,节点选择
+  - DOMAIN-SUFFIX,mistral.ai,节点选择
+  - DOMAIN-SUFFIX,gemini.google.com,节点选择
+  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,节点选择
+  - DOMAIN-SUFFIX,aistudio.google.com,节点选择
+  - DOMAIN-SUFFIX,huggingface.co,节点选择
+  - DOMAIN-SUFFIX,cdn20.com,DIRECT
+  - DOMAIN-SUFFIX,mwcloudcdn.com,DIRECT
+  - DOMAIN-SUFFIX,mwcname.com,DIRECT
+  - DOMAIN-SUFFIX,microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,microsoftonline.com,DIRECT
+  - DOMAIN-SUFFIX,office.com,DIRECT
+  - DOMAIN-SUFFIX,office365.com,DIRECT
+  - DOMAIN-SUFFIX,office365.cn,DIRECT
+  - DOMAIN-SUFFIX,azure.cn,DIRECT
+  - DOMAIN-SUFFIX,windows.com,DIRECT
+  - DOMAIN-KEYWORD,officecdn,DIRECT
+  - DOMAIN-SUFFIX,amazonaws.com.cn,DIRECT
+  - DOMAIN-SUFFIX,amazonaws.cn,DIRECT
+  - DOMAIN-SUFFIX,tesla.cn,DIRECT
+  - DOMAIN-SUFFIX,qq.com,DIRECT
+  - DOMAIN-SUFFIX,weixin.com,DIRECT
+  - DOMAIN-SUFFIX,servicewechat.com,DIRECT
+  - DOMAIN-SUFFIX,gtimg.com,DIRECT
+  - DOMAIN-SUFFIX,idqqimg.com,DIRECT
+  - DOMAIN-SUFFIX,tenpay.com,DIRECT
+  - DOMAIN-SUFFIX,bilibili.com,DIRECT
+  - DOMAIN-SUFFIX,biliapi.com,DIRECT
+  - DOMAIN-SUFFIX,biliapi.net,DIRECT
+  - DOMAIN-SUFFIX,acgvideo.com,DIRECT
+  - DOMAIN-SUFFIX,b23.tv,DIRECT
+  - DOMAIN-SUFFIX,hdslb.com,DIRECT
+  - DOMAIN-SUFFIX,douyin.com,DIRECT
+  - DOMAIN-SUFFIX,douyincdn.com,DIRECT
+  - DOMAIN-SUFFIX,douyinstatic.com,DIRECT
+  - DOMAIN-SUFFIX,douyinvod.com,DIRECT
+  - DOMAIN-SUFFIX,iesdouyin.com,DIRECT
+  - DOMAIN-SUFFIX,amemv.com,DIRECT
+  - DOMAIN-SUFFIX,taobao.com,DIRECT
+  - DOMAIN-SUFFIX,taobaocdn.com,DIRECT
+  - DOMAIN-SUFFIX,tmall.com,DIRECT
+  - DOMAIN-SUFFIX,alicdn.com,DIRECT
+  - DOMAIN-SUFFIX,alipay.com,DIRECT
+  - DOMAIN-SUFFIX,alipayobjects.com,DIRECT
+  - DOMAIN-SUFFIX,jd.com,DIRECT
+  - DOMAIN-SUFFIX,360buyimg.com,DIRECT
+  - DOMAIN-SUFFIX,baidu.com,DIRECT
+  - DOMAIN-SUFFIX,baidustatic.com,DIRECT
+  - DOMAIN-SUFFIX,bdimg.com,DIRECT
+  - DOMAIN-SUFFIX,baidupcs.com,DIRECT
+  - PROCESS-NAME,WinStore.App.exe,节点选择
+  - PROCESS-NAME,WinStore.Mobile.exe,节点选择
+  - DOMAIN-SUFFIX,amap.com,DIRECT
+  - DOMAIN-SUFFIX,autonavi.com,DIRECT
+  - DOMAIN-SUFFIX,chaoxing.com,DIRECT
+  - DOMAIN-SUFFIX,weibo.com,DIRECT
+  - DOMAIN-SUFFIX,weibo.cn,DIRECT
+  - DOMAIN-SUFFIX,sinaimg.cn,DIRECT
+  - DOMAIN-SUFFIX,xiaohongshu.com,DIRECT
+  - DOMAIN-SUFFIX,xhscdn.com,DIRECT
+  - DOMAIN-SUFFIX,zhihu.com,DIRECT
+  - DOMAIN-SUFFIX,zhimg.com,DIRECT
+  - DOMAIN-SUFFIX,163.com,DIRECT
+  - DOMAIN-SUFFIX,126.net,DIRECT
+  - DOMAIN-SUFFIX,netease.com,DIRECT
+  - DOMAIN-SUFFIX,qpic.cn,DIRECT
+  - DOMAIN-SUFFIX,qlogo.cn,DIRECT
+  - DOMAIN-SUFFIX,qqmail.com,DIRECT
+  - DOMAIN-SUFFIX,wecom.com,DIRECT
+  - DOMAIN-SUFFIX,meituan.com,DIRECT
+  - DOMAIN-SUFFIX,meituan.net,DIRECT
+  - DOMAIN-SUFFIX,dianping.com,DIRECT
+  - DOMAIN-SUFFIX,pinduoduo.com,DIRECT
+  - DOMAIN-SUFFIX,yangkeduo.com,DIRECT
+  - DOMAIN-SUFFIX,goofish.com,DIRECT
+  - DOMAIN-SUFFIX,quark.cn,DIRECT
+  - DOMAIN-SUFFIX,uc.cn,DIRECT
+  - DOMAIN-SUFFIX,aliyundrive.com,DIRECT
+  - DOMAIN-SUFFIX,alipan.com,DIRECT
+  - DOMAIN-SUFFIX,iqiyi.com,DIRECT
+  - DOMAIN-SUFFIX,iqiyipic.com,DIRECT
+  - DOMAIN-SUFFIX,youku.com,DIRECT
+  - DOMAIN-SUFFIX,mgtv.com,DIRECT
+  - DOMAIN-SUFFIX,myqcloud.com,DIRECT
+  - DOMAIN-SUFFIX,byteimg.com,DIRECT
+  - DOMAIN-SUFFIX,bytedance.com,DIRECT
+  - DOMAIN-SUFFIX,volces.com,DIRECT
+  - DOMAIN-SUFFIX,ksyun.com,DIRECT
+  - DOMAIN-SUFFIX,edu.cn,DIRECT
+  - DOMAIN-SUFFIX,gov.cn,DIRECT
+  - DOMAIN-SUFFIX,douban.com,DIRECT
+  - DOMAIN-SUFFIX,doubanio.com,DIRECT
+  - DOMAIN-SUFFIX,guangsuapi.com,DIRECT
+  - DOMAIN-SUFFIX,gsuus.com,DIRECT
+  - DOMAIN-SUFFIX,bfzyapi.com,DIRECT
+  - DOMAIN-SUFFIX,baofeng9.com,DIRECT
+  - DOMAIN-SUFFIX,fengbao13.com,DIRECT
+  - DOMAIN-SUFFIX,fengbao14.com,DIRECT
+  - DOMAIN-SUFFIX,bvvvvvvvvv1f.com,DIRECT
+  - DOMAIN-SUFFIX,ffzyapi.com,DIRECT
+  - DOMAIN-SUFFIX,ffzy-online5.com,DIRECT
+  - DOMAIN-SUFFIX,ffzy-online6.com,DIRECT
+  - DOMAIN-SUFFIX,feifei-play.com,DIRECT
+  - DOMAIN-SUFFIX,ffzy-play5.com,DIRECT
+  - DOMAIN-SUFFIX,ffzy-plays.com,DIRECT
+  - DOMAIN-SUFFIX,jszyapi.com,DIRECT
+  - DOMAIN-SUFFIX,jisuzyv.com,DIRECT
+  - DOMAIN-SUFFIX,lziapi.com,DIRECT
+  - DOMAIN-SUFFIX,cn,DIRECT
+  - DOMAIN-SUFFIX,gnu.org,机房
+  - DOMAIN-SUFFIX,paypal.com,机房
+  - DOMAIN-SUFFIX,coinbase.com,机房
+  - DOMAIN-SUFFIX,binance.com,机房
+  - DOMAIN-SUFFIX,kraken.com,机房
+  - DOMAIN-SUFFIX,wise.com,机房
+  - DOMAIN-SUFFIX,revolut.com,机房
+  - DOMAIN-SUFFIX,chase.com,机房
+  - DOMAIN-SUFFIX,bankofamerica.com,机房
+  - DOMAIN-SUFFIX,americanexpress.com,机房
+  - DOMAIN-SUFFIX,wellsfargo.com,机房
+  - DOMAIN-SUFFIX,irs.gov,机房
+  - DOMAIN-SUFFIX,ssa.gov,机房
+  - DOMAIN-SUFFIX,healthcare.gov,机房
+  - DOMAIN-SUFFIX,claude.com,节点选择
+  - DOMAIN-SUFFIX,poe.com,节点选择
+  - DOMAIN-SUFFIX,cursor.sh,节点选择
+  - DOMAIN-SUFFIX,cursor.com,节点选择
+  - DOMAIN-SUFFIX,codeium.com,节点选择
+  - DOMAIN-SUFFIX,windsurf.com,节点选择
+  - DOMAIN-SUFFIX,midjourney.com,节点选择
+  - DOMAIN-SUFFIX,muse.ai,节点选择
+  - DOMAIN-SUFFIX,deepmind.com,节点选择
+  - DOMAIN-SUFFIX,deepmind.google,节点选择
+  - DOMAIN-SUFFIX,makersuite.google.com,节点选择
+  - DOMAIN-SUFFIX,ai.dev,节点选择
+  - DOMAIN-SUFFIX,notebooklm.google.com,节点选择
+  - DOMAIN-SUFFIX,labs.google,节点选择
+  - DOMAIN-SUFFIX,antigravity.google,节点选择
+  - DOMAIN-SUFFIX,googleapis.com,节点选择
+  - DOMAIN-SUFFIX,gstatic.com,节点选择
+  - DOMAIN-SUFFIX,google.com,节点选择
+  - DOMAIN-SUFFIX,googleusercontent.com,节点选择
+  - DOMAIN-SUFFIX,g.co,节点选择
+  - DOMAIN-SUFFIX,google.co.jp,节点选择
+  - DOMAIN-SUFFIX,google.com.hk,节点选择
+  - DOMAIN-SUFFIX,youtube.com,节点选择
+  - DOMAIN-SUFFIX,youtu.be,节点选择
+  - DOMAIN-SUFFIX,googlevideo.com,节点选择
+  - DOMAIN-SUFFIX,ytimg.com,节点选择
+  - DOMAIN-SUFFIX,ggpht.com,节点选择
+  - DOMAIN-SUFFIX,withgoogle.com,节点选择
+  - DOMAIN-SUFFIX,google.dev,节点选择
+  - DOMAIN-SUFFIX,firebaseapp.com,节点选择
+  - DOMAIN-SUFFIX,vercel.com,节点选择
+  - DOMAIN-SUFFIX,vercel.app,节点选择
+  - DOMAIN-SUFFIX,notion.so,节点选择
+  - DOMAIN-SUFFIX,notion.site,节点选择
+  - DOMAIN-SUFFIX,figma.com,节点选择
+  - DOMAIN-SUFFIX,linear.app,节点选择
+  - DOMAIN-SUFFIX,supabase.com,节点选择
+  - DOMAIN,dash.cloudflare.com,节点选择
+  - DOMAIN-SUFFIX,x.com,节点选择
+  - DOMAIN-SUFFIX,twitter.com,节点选择
+  - DOMAIN-SUFFIX,twimg.com,节点选择
+  - DOMAIN-SUFFIX,t.co,节点选择
+  - DOMAIN-SUFFIX,tiktok.com,节点选择
+  - DOMAIN-SUFFIX,tiktokv.com,节点选择
+  - DOMAIN-SUFFIX,tiktokcdn.com,节点选择
+  - DOMAIN-SUFFIX,tiktokcdn-us.com,节点选择
+  - DOMAIN-SUFFIX,musical.ly,节点选择
+  - DOMAIN-SUFFIX,instagram.com,节点选择
+  - DOMAIN-SUFFIX,cdninstagram.com,节点选择
+  - DOMAIN-SUFFIX,threads.net,节点选择
+  - DOMAIN-SUFFIX,facebook.com,节点选择
+  - DOMAIN-SUFFIX,fbcdn.net,节点选择
+  - DOMAIN-SUFFIX,messenger.com,节点选择
+  - DOMAIN-SUFFIX,whatsapp.com,节点选择
+  - DOMAIN-SUFFIX,whatsapp.net,节点选择
+  - DOMAIN-SUFFIX,reddit.com,节点选择
+  - DOMAIN-SUFFIX,redd.it,节点选择
+  - DOMAIN-SUFFIX,redditstatic.com,节点选择
+  - DOMAIN-SUFFIX,redditmedia.com,节点选择
+  - DOMAIN-SUFFIX,discord.com,节点选择
+  - DOMAIN-SUFFIX,discordapp.com,节点选择
+  - DOMAIN-SUFFIX,discord.gg,节点选择
+  - DOMAIN-SUFFIX,discordapp.net,节点选择
+  - DOMAIN-SUFFIX,telegram.org,节点选择
+  - DOMAIN-SUFFIX,t.me,节点选择
+  - DOMAIN-SUFFIX,telegra.ph,节点选择
+  - DOMAIN-SUFFIX,linkedin.com,节点选择
+  - DOMAIN-SUFFIX,licdn.com,节点选择
+  - DOMAIN-SUFFIX,medium.com,节点选择
+  - DOMAIN-SUFFIX,substack.com,节点选择
+  - DOMAIN-SUFFIX,quora.com,节点选择
+  - DOMAIN-SUFFIX,pinterest.com,节点选择
+  - DOMAIN-SUFFIX,pinimg.com,节点选择
+  - DOMAIN-SUFFIX,snapchat.com,节点选择
+  - DOMAIN-SUFFIX,line.me,节点选择
+  - DOMAIN-SUFFIX,pixiv.net,节点选择
+  - DOMAIN-SUFFIX,pximg.net,节点选择
+  - DOMAIN-SUFFIX,netflix.com,节点选择
+  - DOMAIN-SUFFIX,nflxvideo.net,节点选择
+  - DOMAIN-SUFFIX,nflximg.net,节点选择
+  - DOMAIN-SUFFIX,nflxso.net,节点选择
+  - DOMAIN-SUFFIX,nflxext.com,节点选择
+  - DOMAIN-SUFFIX,disneyplus.com,节点选择
+  - DOMAIN-SUFFIX,disney-plus.net,节点选择
+  - DOMAIN-SUFFIX,bamgrid.com,节点选择
+  - DOMAIN-SUFFIX,spotify.com,节点选择
+  - DOMAIN-SUFFIX,scdn.co,节点选择
+  - DOMAIN-SUFFIX,twitch.tv,节点选择
+  - DOMAIN-SUFFIX,ttvnw.net,节点选择
+  - DOMAIN-SUFFIX,primevideo.com,节点选择
+  - DOMAIN-SUFFIX,hulu.com,节点选择
+  - DOMAIN-SUFFIX,max.com,节点选择
+  - DOMAIN-SUFFIX,hbomax.com,节点选择
+  - DOMAIN-SUFFIX,crunchyroll.com,节点选择
+  - DOMAIN-SUFFIX,dmm.co.jp,节点选择
+  - DOMAIN-SUFFIX,nicovideo.jp,节点选择
+  - DOMAIN-SUFFIX,abema.tv,节点选择
+  - DOMAIN-SUFFIX,amazon.com,节点选择
+  - DOMAIN-SUFFIX,ebay.com,节点选择
+  - DOMAIN-SUFFIX,etsy.com,节点选择
+  - DOMAIN-SUFFIX,shopify.com,节点选择
+  - DOMAIN-SUFFIX,slack.com,节点选择
+  - DOMAIN-SUFFIX,zoom.us,节点选择
+  - DOMAIN-SUFFIX,dropbox.com,节点选择
+  - DOMAIN-SUFFIX,hcaptcha.com,节点选择
+  - DOMAIN-SUFFIX,recaptcha.net,节点选择
+  - DOMAIN-SUFFIX,turnstile.com,节点选择
+  - DOMAIN-SUFFIX,arkoselabs.com,节点选择
+  - DOMAIN-SUFFIX,funcaptcha.com,节点选择
+  - DOMAIN-SUFFIX,ipinfo.io,节点选择
+  - DOMAIN-SUFFIX,ipapi.co,节点选择
+  - DOMAIN-SUFFIX,ipwho.is,节点选择
+  - DOMAIN-SUFFIX,ipquery.io,节点选择
+  - DOMAIN-SUFFIX,ident.me,节点选择
+  - DOMAIN-SUFFIX,ipify.org,节点选择
+  - DOMAIN-SUFFIX,scamalytics.com,节点选择
+  - DOMAIN-SUFFIX,ping0.cc,节点选择
+  - DOMAIN-SUFFIX,whoer.net,节点选择
+  - DOMAIN-SUFFIX,browserleaks.com,节点选择
+  - DOMAIN-SUFFIX,ipcheck.ing,节点选择
+  - DOMAIN-SUFFIX,skk.moe,节点选择
+  - DOMAIN-SUFFIX,ip-api.com,节点选择
+  - DOMAIN-SUFFIX,ipapi.is,节点选择
+  - DOMAIN-SUFFIX,ipdata.co,节点选择
+  - DOMAIN-SUFFIX,ipregistry.co,节点选择
+  - DOMAIN-SUFFIX,ipgeolocation.io,节点选择
+  - DOMAIN-SUFFIX,ip2location.com,节点选择
+  - DOMAIN-SUFFIX,ip2location.io,节点选择
+  - DOMAIN-SUFFIX,ip125.com,节点选择
+  - DOMAIN-SUFFIX,ipx.ac,节点选择
+  - DOMAIN-SUFFIX,ipaddress.my,节点选择
+  - DOMAIN-SUFFIX,myip.com,节点选择
+  - DOMAIN-SUFFIX,myip.wtf,节点选择
+  - DOMAIN-SUFFIX,whatismyipaddress.com,节点选择
+  - DOMAIN-SUFFIX,whatismyip.com,节点选择
+  - DOMAIN-SUFFIX,ip.me,节点选择
+  - DOMAIN-SUFFIX,ip.gs,节点选择
+  - DOMAIN-SUFFIX,ifconfig.me,节点选择
+  - DOMAIN-SUFFIX,ifconfig.co,节点选择
+  - DOMAIN-SUFFIX,icanhazip.com,节点选择
+  - DOMAIN-SUFFIX,ipecho.net,节点选择
+  - DOMAIN-SUFFIX,checkip.amazonaws.com,节点选择
+  - DOMAIN-SUFFIX,geojs.io,节点选择
+  - DOMAIN-SUFFIX,country.is,节点选择
+  - DOMAIN-SUFFIX,ipqualityscore.com,节点选择
+  - DOMAIN-SUFFIX,spur.us,节点选择
+  - DOMAIN-SUFFIX,abuseipdb.com,节点选择
+  - DOMAIN-SUFFIX,proxycheck.io,节点选择
+  - DOMAIN-SUFFIX,iphub.info,节点选择
+  - DOMAIN-SUFFIX,getipintel.net,节点选择
+  - DOMAIN-SUFFIX,vpnapi.io,节点选择
+  - DOMAIN-SUFFIX,maxmind.com,节点选择
+  - DOMAIN-SUFFIX,db-ip.com,节点选择
+  - DOMAIN-SUFFIX,fraudlogix.com,节点选择
+  - DOMAIN-SUFFIX,talosintelligence.com,节点选择
+  - DOMAIN-SUFFIX,bgp.he.net,节点选择
+  - DOMAIN-SUFFIX,bgp.tools,节点选择
+  - DOMAIN-SUFFIX,check-host.net,节点选择
+  - DOMAIN-SUFFIX,ipleak.net,节点选择
+  - DOMAIN-SUFFIX,dnsleaktest.com,节点选择
+  - DOMAIN-SUFFIX,bash.ws,节点选择
+  - DOMAIN-SUFFIX,whoer.com,节点选择
+  - DOMAIN-SUFFIX,whatleaks.com,节点选择
+  - DOMAIN-SUFFIX,pixelscan.net,节点选择
+  - DOMAIN-SUFFIX,f.vision,节点选择
+  - DOMAIN-SUFFIX,amiunique.org,节点选择
+  - DOMAIN-SUFFIX,deviceandbrowserinfo.com,节点选择
+  - GEOIP,CN,DIRECT
+  - MATCH,机房

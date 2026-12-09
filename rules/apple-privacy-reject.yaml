@@ -1,0 +1,10 @@
+# iPhone 独立防关联拦截（拦截 iCloud / Apple ID 同步与验证，仅限 iPhone 特供环境按需启用）
+payload:
+  - DOMAIN-SUFFIX,setup.icloud.com
+  - DOMAIN-SUFFIX,ess.apple.com
+  - DOMAIN-SUFFIX,appleid.apple.com
+  - DOMAIN-SUFFIX,idmsa.apple.com
+  - DOMAIN-SUFFIX,gsas.apple.com
+  - DOMAIN-SUFFIX,gsa.apple.com
+  - DOMAIN-SUFFIX,icloud.com
+  - DOMAIN-SUFFIX,fmipmobile.icloud.com
