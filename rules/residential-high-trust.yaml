@@ -1,7 +1,6 @@
 # 高风控 / 高网络质量要求白名单：AI、云端 IDE、Google、YouTube、社媒、流媒体、验证码等（走家宽）
 payload:
   - DOMAIN-SUFFIX,oklink.com
-  - DOMAIN-SUFFIX,okcoin.com
   - DOMAIN-SUFFIX,coinall.ltd
   - DOMAIN-SUFFIX,ouyijiasu.com
   - DOMAIN-SUFFIX,xlayer.tech
@@ -104,8 +103,6 @@ payload:
   - DOMAIN-SUFFIX,facebook.com
   - DOMAIN-SUFFIX,fbcdn.net
   - DOMAIN-SUFFIX,messenger.com
-  - DOMAIN-SUFFIX,whatsapp.com
-  - DOMAIN-SUFFIX,whatsapp.net
   - DOMAIN-SUFFIX,reddit.com
   - DOMAIN-SUFFIX,redd.it
   - DOMAIN-SUFFIX,redditstatic.com
